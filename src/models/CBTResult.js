@@ -14,6 +14,7 @@ const cbtResultSchema = new mongoose.Schema({
         type: String,
         required: true
     },
+    questionType: { type: String },
     year: {
         type: String
     },
@@ -46,7 +47,8 @@ const cbtResultSchema = new mongoose.Schema({
         selectedAnswer: String,
         correctAnswer: String,
         explanation: String,
-        isCorrect: Boolean
+        isCorrect: Boolean,
+        result: { type: String, enum: ['correct', 'almost', 'wrong'] }
     }],
     sessionId: {
         type: mongoose.Schema.Types.ObjectId,

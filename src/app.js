@@ -231,6 +231,7 @@ const cbtAILimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   ipv6Subnet: 56,
+  skip: (req) => req.path === '/check-gap-answer',
   message: { status: 429, message: 'Too many requests, please slow down.' }
 });
 

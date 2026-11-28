@@ -16,7 +16,7 @@ const quizSessionSchema = new mongoose.Schema({
     },
     questionType: {
         type: String,
-        enum: ['multiple-choice', 'theory', 'fill-in-the-blank', 'mixed'],
+        enum: ['multiple-choice', 'theory', 'fill-in-the-blank', 'fill-in-gap', 'mixed'],
         default: 'multiple-choice'
     },
     questionCount: {
@@ -26,7 +26,14 @@ const quizSessionSchema = new mongoose.Schema({
     questions: [{
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Question'
-    }]
+    }],
+    gapAttempts: [{
+        questionId: { type: mongoose.Schema.Types.ObjectId, required: true },
+        typedAnswer: { type: String, default: '' },
+        result: { type: String, enum: ['correct', 'almost', 'wrong'], required: true },
+        createdAt: { type: Date, default: Date.now }
+    }],
+    gapCompletedAt: Date
 }, { timestamps: true });
 
 const QuizSession = mongoose.model('QuizSession', quizSessionSchema);

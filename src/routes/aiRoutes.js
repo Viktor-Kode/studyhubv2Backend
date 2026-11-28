@@ -26,7 +26,11 @@ import {
     chatWithTutorSchema,
     saveStudyNoteSchema,
     fetchUrlSchema,
+    generateGapQuizSchema,
+    checkGapAnswerSchema,
+    finishGapQuizSchema,
 } from '../validators/aiValidators.js';
+import { generateGapQuiz, checkGapAnswer, finishGapQuiz } from '../controllers/aiController.js';
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage() });
@@ -47,6 +51,9 @@ router.put('/notes/:id', updateStudyNote);
 
 // Generate a new quiz (POST)
 router.post('/generate', validate(generateQuizSchema), checkQuizUsage, checkAIUsage, generateQuiz);
+router.post('/generate-gap', validate(generateGapQuizSchema), checkQuizUsage, checkAIUsage, generateGapQuiz);
+router.post('/check-gap-answer', validate(checkGapAnswerSchema), checkGapAnswer);
+router.post('/finish-gap-quiz', validate(finishGapQuizSchema), finishGapQuiz);
 // AI Tutor Chat (POST)
 router.post('/chat', checkAIUsage, validate(chatWithTutorSchema), chatWithTutor);
 

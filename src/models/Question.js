@@ -23,7 +23,7 @@ const questionSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['obj', 'theory', 'fill-blank', 'mixed'],
+    enum: ['obj', 'theory', 'fill-blank', 'fill-in-gap', 'mixed'],
     required: true
   },
   question: {
@@ -32,6 +32,10 @@ const questionSchema = new mongoose.Schema({
   },
   options: [String], // for objective questions
   correctAnswer: String,
+  acceptedAlternatives: { type: [String], default: [] },
+  sourceQuote: String,
+  sourceFileName: String,
+  sourcePage: Number,
   modelAnswer: String,
   workingSolution: String,
   markingScheme: String,

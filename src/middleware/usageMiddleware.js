@@ -95,14 +95,14 @@ export const checkAIUsage = async (req, res, next) => {
 };
 
 // Call this AFTER successful AI response — increment usage
-export const incrementAIUsage = async (userId, count = 1) => {
+export const incrementAIUsage = async (userId, count = 1, metadata = {}) => {
     const incAmount = parseInt(count) || 1;
     await User.findByIdAndUpdate(userId, {
         $inc: { aiUsageCount: incAmount }
     });
 
     // Log request for rate limiting (we still log 1 entry for the physical request)
-    await AIRequestLog.create({ userId, createdAt: new Date() });
+    await AIRequestLog.create({ userId, ...metadata, createdAt: new Date() });
 };
 
 // Check flashcard generation usage
