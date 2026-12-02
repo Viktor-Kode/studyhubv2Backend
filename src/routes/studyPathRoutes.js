@@ -9,6 +9,7 @@ import {
   getStudyMapCount,
   getStudyPathById,
   updateNodeStatus,
+  logStudyPathLessonEvent,
   deleteStudyPath,
   regenerateStudyPathNode,
   analyzeLessonSummary,
@@ -122,6 +123,7 @@ router.post('/:topicId/nodes/:nodeId/retry', optionalProtect, challengeLimiter, 
 router.get('/:topicId', optionalProtect, getStudyPathById);
 router.get('/:topicId/node/:nodeId/audio', optionalProtect, getNodeAudioController);
 router.get('/:topicId/node/:nodeId/audio-script', optionalProtect, getNodeAudioScriptController);
+router.post('/:topicId/node/:nodeId/events', optionalProtect, logStudyPathLessonEvent);
 router.put('/:topicId/node/:nodeId', optionalProtect, updateNodeStatus);
 router.post('/:topicId/node/:nodeId/regenerate', protect, checkAIUsage, regenerateStudyPathNode);
 router.post('/:topicId/node/:nodeId/analyze-summary', protect, checkAIUsage, analyzeLessonSummary);

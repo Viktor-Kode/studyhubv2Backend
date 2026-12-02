@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import fs from 'fs';
 import StudyPath from '../models/StudyPath.js';
+import StudyPathLessonEvent from '../models/StudyPathLessonEvent.js';
 import User from '../models/User.js';
 import { parseDocumentBuffer } from '../utils/documentParser.js';
 import { studyPathSystemPrompt, challengePrompt } from '../utils/prompts.js';
@@ -71,6 +72,14 @@ function sourceFactMatches(fact, normalizedSource) {
 
 function normalizedWords(value) {
   return normalizeGroundingText(String(value || '').replace(/\*\*/g, '')).split(' ').filter(Boolean);
+}
+
+function quickCheckAnswerSimilarity(answer, mainPoint) {
+  const answerWords = new Set(normalizedWords(answer).filter((word) => word.length > 2 && !GROUNDING_STOP_WORDS.has(word)));
+  const mainPointWords = new Set(normalizedWords(mainPoint).filter((word) => word.length > 2 && !GROUNDING_STOP_WORDS.has(word)));
+  if (!answerWords.size) return 0;
+  const sharedWords = [...answerWords].filter((word) => mainPointWords.has(word)).length;
+  return sharedWords / answerWords.size;
 }
 
 function firstSentence(value) {
@@ -149,6 +158,19 @@ export function validateStudyPathNodes(nodes, extractedText = '') {
     if (wordCount(node.summary) > 32) problems.push(`Node ${nodeNum} summary exceeds its 25-word limit (${wordCount(node.summary)} words).`);
     const summarySentences = String(node.summary || '').trim().split(/(?<=[.!?])\s+/).filter(Boolean);
     if (summarySentences.length > 2) problems.push(`Node ${nodeNum} summary must be at most 2 concise sentences.`);
+    if (/^(?:this section|this chapter|the author|the document)\b/i.test(String(node.summary || '').trim())) {
+      problems.push(`Node ${nodeNum} summary must state the actual fact instead of introducing the section or author.`);
+    }
+    const quickCheck = node.quickCheck;
+    if (quickCheck != null && (typeof quickCheck.question !== 'string' || !quickCheck.question.trim() || typeof quickCheck.answer !== 'string' || !quickCheck.answer.trim())) {
+      problems.push(`Node ${nodeNum} quickCheck must contain non-empty question and answer strings.`);
+    } else if (quickCheck) {
+      const answerSentences = quickCheck.answer.trim().split(/(?<=[.!?])\s+/).filter(Boolean);
+      if (wordCount(quickCheck.answer) > 45 || answerSentences.length > 2) problems.push(`Node ${nodeNum} quickCheck.answer must be 1 or 2 short sentences.`);
+      if (quickCheckAnswerSimilarity(quickCheck.answer, node.summary) > 0.6) {
+        problems.push(`Node ${nodeNum} quickCheck.answer is too similar to the summary; ask about a different source fact.`);
+      }
+    }
     const normalizedSummary = normalizeGroundingText(node.summary);
     const conceptDetails = [];
     for (const [conceptIndex, concept] of (Array.isArray(node.keyConcepts) ? node.keyConcepts : []).entries()) {
@@ -702,6 +724,15 @@ async function generateAndVerify({ rawText, title, totalPages }) {
       missing = getMissing(parsedData);
       repairIssues = [...validationProblems];
       if (missing.length) repairIssues.push(`These pages are not covered by any node: ${missing.join(', ')}. Add nodes for them or list them in skippedPages if they have no study content.`);
+      if (attempt === 1 && repairIssues.some((problem) => /quickCheck\.answer is too similar to the summary/i.test(problem))) {
+        const invalidNodeIds = new Set(validationProblems
+          .filter((problem) => /quickCheck\.answer is too similar to the summary/i.test(problem))
+          .map((problem) => Number(problem.match(/^Node (\d+)/)?.[1])));
+        parsedData.nodes = parsedData.nodes.map((node, index) => invalidNodeIds.has(Number(node.id ?? index + 1)) ? { ...node, quickCheck: null } : node);
+        validationProblems = validateStudyPathNodes(parsedData.nodes, rawText);
+        repairIssues = [...validationProblems];
+        if (missing.length) repairIssues.push(`These pages are not covered by any node: ${missing.join(', ')}. Add nodes for them or list them in skippedPages if they have no study content.`);
+      }
     } catch (retryErr) {
       console.warn(`[generateStudyPath] Repair ${attempt} failed:`, retryErr.message);
       repairIssues.push(`Repair ${attempt} failed: ${retryErr.message}`);
@@ -730,6 +761,10 @@ function postProcessNodes(rawNodes, documentId) {
     const xp = 20 + Math.min(15, sourceFacts.length);
 
     const summaryText = node.summary || '';
+    const quickCheck = node.quickCheck && typeof node.quickCheck.question === 'string' && typeof node.quickCheck.answer === 'string'
+      && quickCheckAnswerSimilarity(node.quickCheck.answer, summaryText) <= 0.6
+      ? { question: node.quickCheck.question.trim(), answer: node.quickCheck.answer.trim() }
+      : null;
     const keyConcepts = Array.isArray(node.keyConcepts) ? node.keyConcepts : [];
     const breakdown = Array.isArray(node.breakdown) ? node.breakdown.map((slide) => ({
       heading: String(slide?.heading || ''),
@@ -777,6 +812,8 @@ function postProcessNodes(rawNodes, documentId) {
       sourcePages,
       sourceFacts,
       summary: summaryText,
+      quickCheck,
+      quickCheckResult: node.quickCheckResult || null,
       breakdown,
       keyConcepts,
       quiz,
@@ -1538,15 +1575,21 @@ export const regenerateStudyPathNode = async (req, res) => {
     if (!getEnv('DEEPSEEK_API_KEY')) return res.status(503).json({ success: false, message: 'DeepSeek is not configured on the server.' });
 
     const prompt = `Regenerate only summary, breakdown, keyConcepts, quiz, and quiz2 for this node, using only the source pages and sourceFacts below. Return JSON with exactly those five fields. Keep the node to this one narrow subtopic. summary: exactly one sentence, maximum 25 words, what the topic is and why it matters. breakdown: exactly two slides. Slide 1 has heading (maximum 8 words) and body (3-4 short sentences, 50-80 words) explaining what it is, how it works, and why; include a reasoning connector (because, so, which means, therefore, by, when, causes, leads to, allows, or results in). Slide 2 has heading (maximum 8 words), body (3-4 short sentences, 40-70 words) explaining a source-grounded practical consequence, example, or common mistake, and memoryTip (one line, maximum 20 words). Both bodies must teach rather than list, define technical terms plainly the first time, use simple language and short sentences, and mark 1-3 important terms with **double asterisks**. At least four distinct content words over four letters in each body must occur in sourceFacts. Do not copy more than 12 consecutive words from any sourceFact. Slide 2 must not repeat any slide 1 sentence. Never use includes, covers, discusses, overview of, various, several, or "with specific actions/nerve supply/attachments" as the substance. Never add facts, names, numbers, or clinical claims beyond sourceFacts. keyConcepts: 3-5 recap items of at most 15 words each, starting "Term: fact" and not copying breakdown sentences. Create two distinct quiz questions answerable from breakdown and grounded in different source facts. For each quiz, question at most 25 words, four same-category options at most 10 words each, correctAnswerIndex 0-3, explanation at most 30 words.\nTitle: ${node.title}\nExisting source facts: ${JSON.stringify(node.sourceFacts || [])}\nSource pages: ${sourceText}`;
-    let generated = await callDeepSeekForJson(prompt, { maxTokens: 4000 });
+    const promptWithQuickCheck = `${prompt}\n\nOVERRIDE: Return exactly six fields: summary, quickCheck, breakdown, keyConcepts, quiz, quiz2. Write quickCheck with question and answer strings. Test one specific source fact, example, term, or application that is not already stated in summary; never ask for the main idea. Answer in 1-2 short source-grounded sentences that do not repeat or paraphrase summary. Never start summary with "This section", "This chapter", "The author", or "The document"; state an actual fact and include a concrete detail or example.`;
+    let generated = await callDeepSeekForJson(promptWithQuickCheck, { maxTokens: 4000 });
     let problems = validateStudyPathNodes([{ ...node.toObject(), ...generated }], sourceText);
     if (problems.length) {
-      const retryPrompt = `${prompt}\n\nYour previous answer failed these validation checks. Fix every issue, especially any quoted offending sentence, and return the same JSON fields only:\n${problems.map((problem) => `- ${problem}`).join('\n')}`;
+      const retryPrompt = `${promptWithQuickCheck}\n\nYour previous answer failed these validation checks. Fix every issue, especially any quoted offending sentence, and return the same JSON fields only:\n${problems.map((problem) => `- ${problem}`).join('\n')}`;
       generated = await callDeepSeekForJson(retryPrompt, { maxTokens: 4000 });
       problems = validateStudyPathNodes([{ ...node.toObject(), ...generated }], sourceText);
     }
+    if (problems.some((problem) => /quickCheck\.answer is too similar to the summary/i.test(problem))) {
+      generated.quickCheck = null;
+      problems = problems.filter((problem) => !/quickCheck\.answer is too similar to the summary/i.test(problem));
+    }
     if (problems.length) return res.status(422).json({ success: false, message: 'DeepSeek returned content outside the lesson limits after retry.', issues: problems });
     node.summary = generated.summary;
+    node.quickCheck = generated.quickCheck || null;
     node.breakdown = generated.breakdown;
     node.keyConcepts = generated.keyConcepts;
     node.duration = durationFromLessonText(generated.summary, generated.keyConcepts, generated.breakdown);
@@ -2259,6 +2302,44 @@ export const updateNodeStatus = async (req, res) => {
   } catch (error) {
     console.error('[updateNodeStatus] Error:', error.message);
     return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/** POST /api/study-path/:topicId/node/:nodeId/events */
+export const logStudyPathLessonEvent = async (req, res) => {
+  try {
+    const { topicId, nodeId } = req.params;
+    const targetNodeId = Number(nodeId);
+    const { event, result } = req.body || {};
+    if (!Number.isInteger(targetNodeId) || !['lesson_opened', 'quick_check_answered'].includes(event)) {
+      return res.status(400).json({ success: false, message: 'Invalid lesson event.' });
+    }
+    if (event === 'quick_check_answered' && !['knew', 'not_yet'].includes(result)) {
+      return res.status(400).json({ success: false, message: 'A quick check result is required.' });
+    }
+
+    const pathRecord = await StudyPath.findOne({ topicId });
+    if (!pathRecord) return res.status(404).json({ success: false, message: 'Study path not found.' });
+    if (!canAccessStudyPath(req, pathRecord)) return res.status(403).json({ success: false, message: 'Not allowed to update this study path.' });
+    const node = pathRecord.nodes.find((item) => item.id === targetNodeId);
+    if (!node) return res.status(404).json({ success: false, message: 'Study path node not found.' });
+
+    if (event === 'quick_check_answered') {
+      node.quickCheckResult = result;
+      await pathRecord.save();
+    }
+    await StudyPathLessonEvent.create({
+      userId: req.user?._id?.toString() || null,
+      anonymousSessionId: pathRecord.anonymousSessionId || null,
+      topicId,
+      nodeId: targetNodeId,
+      event,
+      result: event === 'quick_check_answered' ? result : null
+    });
+    return res.status(200).json({ success: true, quickCheckResult: node.quickCheckResult || null });
+  } catch (error) {
+    console.error('[logStudyPathLessonEvent] Error:', error.message);
+    return res.status(500).json({ success: false, message: 'Could not save lesson activity.' });
   }
 };
 

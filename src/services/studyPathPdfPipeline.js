@@ -158,6 +158,7 @@ async function titleUncoveredRun(buffer, pages, title, inventory) {
 function nodeContentPrompt(outlineNode, allPages, blueprint = null, collectivePatterns = null) {
   let prompt = `${studyPathSystemPrompt}\n\nCreate content for EXACTLY ONE node from the attached slide images and supplied page text. Return JSON as {"node": { ... }} using the existing node schema.
 Use this fixed outline title exactly: "${outlineNode.title}". Unit: "${outlineNode.unit || ''}". sourcePages must be the original page numbers [${outlineNode.sourcePages.join(', ')}]. Read labels, diagrams, and image-only slide content directly from the attached images. Use only these pages; do not import outside facts. Keep this node narrowly focused on the stated subtopic.
+Write summary as an actual source-grounded fact, never starting with "This section", "This chapter", "The author", or "The document", and include a concrete detail or example. Also write quickCheck with a question and answer: test one specific source fact/example/term/application that is not already stated in summary; never ask for the main idea; answer in 1-2 short source-grounded sentences without repeating or paraphrasing summary. Do not invent facts.
 The full document contains ${allPages} pages. Do not create other nodes.
 Before returning, self-check every field: both breakdown bodies must be tutor explanations, not slide bullets rewritten as sentences. Each must contain at least one technical term wrapped literally in **double asterisks**, and slide 1 must explain a cause, mechanism, or consequence using a reasoning connector. Paraphrase sourceFacts in the breakdown; never copy 13 consecutive words from a sourceFact. Do not use listing filler such as "includes" to introduce a list; explain what the structures do or how they relate. Every keyConcept must have the form "Term: new specific fact"; the fact after the colon must add information the summary does not state. Keep each concept distinct from the other concepts.`;
 
@@ -223,6 +224,11 @@ export async function generateNodeContent(buffer, outlineNode, inventory, totalP
         // reject visual slide content (diagrams, anatomy labels, tables).
         const issues = typeof validateNodes === 'function' ? validateNodes([node], useTextOnly ? pageText : '') : [];
         if (issues.length) {
+          const nonSimilarityIssues = issues.filter((issue) => !/quickCheck\.answer is too similar to the summary/i.test(issue));
+          if (attempt === 1 && issues.length > 0 && nonSimilarityIssues.length === 0) {
+            console.warn(`[studyPathPdfPipeline] Hiding an invalid quick check for "${outlineNode.title}" after retry.`);
+            return { ...node, quickCheck: null };
+          }
           if (typeof autoRepairNodes === 'function') {
             const repaired = autoRepairNodes([node]);
             if (repaired && repaired[0]) {

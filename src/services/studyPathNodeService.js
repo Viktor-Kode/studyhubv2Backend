@@ -90,6 +90,14 @@ function formatQuizItem(rawQuiz = {}) {
   };
 }
 
+function quickCheckAnswerSimilarity(answer, mainPoint) {
+  const words = (value) => String(value || '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  const answerWords = new Set(words(answer).filter((word) => word.length > 2));
+  const mainPointWords = new Set(words(mainPoint).filter((word) => word.length > 2));
+  if (!answerWords.size) return 0;
+  return [...answerWords].filter((word) => mainPointWords.has(word)).length / answerWords.size;
+}
+
 /**
  * Format a single generated node for persistence.
  */
@@ -98,6 +106,10 @@ function postProcessSingleNode(node, index, documentId) {
   const sourcePages = Array.isArray(node.sourcePages) && node.sourcePages.length > 0 ? node.sourcePages : [index + 1];
   const xp = 20 + Math.min(15, sourceFacts.length);
   const summaryText = node.summary || '';
+  const quickCheck = node.quickCheck && typeof node.quickCheck.question === 'string' && typeof node.quickCheck.answer === 'string'
+    && quickCheckAnswerSimilarity(node.quickCheck.answer, summaryText) <= 0.6
+    ? { question: node.quickCheck.question.trim(), answer: node.quickCheck.answer.trim() }
+    : null;
   const keyConcepts = Array.isArray(node.keyConcepts) ? node.keyConcepts : [];
   const breakdown = Array.isArray(node.breakdown) ? node.breakdown.map((slide) => ({
     heading: String(slide?.heading || ''),
@@ -121,6 +133,7 @@ function postProcessSingleNode(node, index, documentId) {
     sourcePages,
     sourceFacts,
     summary: summaryText,
+    quickCheck,
     breakdown,
     keyConcepts,
     quiz: formatQuizItem(node.quiz),
@@ -259,6 +272,8 @@ export async function generateSingleNode(topicId, nodeId) {
         {
           $set: {
             'nodes.$.summary': processed.summary,
+            'nodes.$.quickCheck': processed.quickCheck,
+            'nodes.$.quickCheck': processed.quickCheck,
             'nodes.$.breakdown': processed.breakdown,
             'nodes.$.keyConcepts': processed.keyConcepts,
             'nodes.$.quiz': processed.quiz,

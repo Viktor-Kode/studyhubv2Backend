@@ -93,18 +93,19 @@ HOW TO BUILD NODES
   2. "title": Specific subject in the source material's own words.
   3. "sourcePages": Array of 1-based page numbers for this node (look for '--- Page X ---' markers if present).
   4. "sourceFacts": 4 to 8 short, high-yield items copied from the pages, preserving exact terminology, names, numbers and relationships.
-  5. "summary": ONE sentence, at most 25 words. Say what the topic is and why it matters. Do not list items. Use only sourceFacts.
-  6. "breakdown": exactly two explanatory slides that teach this one subtopic, following the TEACHING RULES below.
-  7. "keyConcepts": 3 to 5 recap items. Each is at most 15 words, starts with its key term in the form "Term: what it is / does", adds at least one specific fact that the summary does not state, and does not repeat another concept or copy breakdown sentences word for word.
-  8. "quiz": One multiple-choice question testing a specific fact, formula, or clinical correlation from this node. It must be answerable from the breakdown.
+  5. "summary": ONE sentence, at most 25 words. Say what the topic is and why it matters. Do not list items. Use only sourceFacts. Never start with "This section", "This chapter", "The author", or "The document". State the actual fact and include at least one concrete detail or example.
+  6. "quickCheck": An object with exactly "question" and "answer" strings. The question must test ONE specific fact, example, term, or application taken from the source text. Never ask for the main idea or what the section is about. Ask about something NOT already stated in the summary sentence; do not reuse its wording. The answer must be 1 or 2 short sentences from the source text, and must NOT repeat or paraphrase the summary. Do not invent facts.
+  7. "breakdown": exactly two explanatory slides that teach this one subtopic, following the TEACHING RULES below.
+  8. "keyConcepts": 3 to 5 recap items. Each is at most 15 words, starts with its key term in the form "Term: what it is / does", adds at least one specific fact that the summary does not state, and does not repeat another concept or copy breakdown sentences word for word.
+  9. "quiz": One multiple-choice question testing a specific fact, formula, or clinical correlation from this node. It must be answerable from the breakdown.
      - "question": At most 25 words; ask directly about one specific fact. Never use the pattern "how does X interact with the mechanics of <title>".
      - "options": Array of 4 plausible options. Draw distractors from OTHER items in the same document (same category as the answer).
      - Each option is at most 10 words.
      - "correctAnswerIndex": Index (0-3) of the correct answer.
      - "explanation": At most 30 words explaining why the answer is correct.
-  9. "quiz2": A second multiple-choice question testing a different specific fact from the same node. Follow all the same question, option, answer-index, and explanation limits as "quiz". Do not repeat or rephrase quiz 1.
+  10. "quiz2": A second multiple-choice question testing a different specific fact from the same node. Follow all the same question, option, answer-index, and explanation limits as "quiz". Do not repeat or rephrase quiz 1.
   If more facts need explaining than these limits allow, create another node instead of lengthening the text.
-  10. "unit": (optional) Chapter or section heading from the document that this node belongs to. Omit if no clear headings.
+  11. "unit": (optional) Chapter or section heading from the document that this node belongs to. Omit if no clear headings.
 
 TEACHING RULES FOR breakdown
 - Write as a patient tutor explaining the topic to a student meeting it for the first time. Explain; do not list facts.
@@ -152,7 +153,8 @@ Return a single valid JSON object with EXACTLY this structure:
         "Fifth fact",
         "Sixth fact"
       ],
-      "summary": "One sentence, at most 25 words, saying what the topic is and why it matters; no list.",
+      "summary": "One factual sentence, at most 25 words, with a concrete source detail or example; no list or generic introduction.",
+      "quickCheck": { "question": "A source-grounded specific question not answered by the summary.", "answer": "One or two short source-grounded sentences, distinct from the summary." },
       "breakdown": [
         { "heading": "Specific explanation heading", "body": "Three or four short teaching sentences, 50 to 80 words, explaining what, how, and why. Bold one to three key terms with **markers**." },
         { "heading": "Specific practical heading", "body": "Three or four short teaching sentences, 40 to 70 words, explaining a source-grounded consequence or example. Bold one to three key terms with **markers**.", "memoryTip": "One short source-grounded memory hook." }
@@ -184,11 +186,15 @@ export const studyPathResponseSchema = {
     title: { type: 'string', description: 'Main topic or course title.' },
     courseCode: { type: 'string', description: 'Course code when present in the source.' },
     skippedPages: { type: 'array', items: { type: 'integer' } },
-    nodes: { type: 'array', items: { type: 'object', required: ['id', 'title', 'sourcePages', 'sourceFacts', 'summary', 'breakdown', 'keyConcepts', 'quiz', 'quiz2'], properties: {
+    nodes: { type: 'array', items: { type: 'object', required: ['id', 'title', 'sourcePages', 'sourceFacts', 'summary', 'quickCheck', 'breakdown', 'keyConcepts', 'quiz', 'quiz2'], properties: {
       id: { type: 'integer', description: 'Sequential node number.' }, title: { type: 'string', description: 'One narrow, specific subtopic in source wording; at most 12 words; do not combine several subtopics.' },
       sourcePages: { type: 'array', items: { type: 'integer' }, description: '1-based pages covered by this node.' },
       sourceFacts: { type: 'array', maxItems: 8, items: { type: 'string' }, description: 'At most 8 short source-grounded facts for this one narrow subtopic.' },
-      summary: { type: 'string', description: 'Exactly one sentence, maximum 25 words, saying what the topic is and why it matters; no list.' },
+      summary: { type: 'string', description: 'One factual sentence, maximum 25 words, with a concrete detail/example; never start with This section, This chapter, The author, or The document.' },
+      quickCheck: { type: 'object', additionalProperties: false, required: ['question', 'answer'], properties: {
+        question: { type: 'string', description: 'Tests one specific source fact, example, term, or application not stated in summary; never asks for the main idea.' },
+        answer: { type: 'string', description: 'One or two short source-grounded sentences that do not repeat or paraphrase summary.' }
+      } },
       breakdown: { type: 'array', minItems: 2, maxItems: 2, description: 'Exactly two distinct tutor-like teaching slides, grounded only in sourceFacts.', items: { type: 'object', required: ['heading', 'body'], properties: {
         heading: { type: 'string', description: 'Specific slide heading, maximum 8 words.' },
         body: { type: 'string', description: 'Slide 1: 3-4 short sentences, 50-80 words. Slide 2: 3-4 short sentences, 40-70 words. Explain what/how/why or real-world consequence, define technical terms plainly, connect reasoning, use 1-3 **bold** key terms, and do not list facts.' },

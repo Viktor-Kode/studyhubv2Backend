@@ -14,6 +14,11 @@ const breakdownSlideSchema = new mongoose.Schema({
   memoryTip: { type: String, default: '' }
 }, { _id: false });
 
+const quickCheckSchema = new mongoose.Schema({
+  question: { type: String, default: '' },
+  answer: { type: String, default: '' }
+}, { _id: false });
+
 const learningNodeSchema = new mongoose.Schema({
   id: { type: Number, required: true },
   title: { type: String, required: true },
@@ -32,6 +37,8 @@ const learningNodeSchema = new mongoose.Schema({
   sourcePages: [{ type: Number }],
   sourceFacts: [{ type: String }],
   summary: { type: String, default: '' },
+  quickCheck: { type: quickCheckSchema, default: null },
+  quickCheckResult: { type: String, enum: ['knew', 'not_yet'], default: null },
   breakdown: { type: [breakdownSlideSchema], default: [] },
   keyConcepts: [{ type: String }],
   lessonContent: {
