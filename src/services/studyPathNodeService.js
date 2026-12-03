@@ -86,7 +86,8 @@ function formatQuizItem(rawQuiz = {}) {
     question: rawQuiz.question || '',
     options,
     correctAnswerIndex: correctIdx,
-    explanation: rawQuiz.explanation || ''
+    explanation: rawQuiz.explanation || '',
+    ...(typeof rawQuiz.hint === 'string' && rawQuiz.hint.trim() ? { hint: rawQuiz.hint.trim() } : {})
   };
 }
 
@@ -98,6 +99,12 @@ function quickCheckAnswerSimilarity(answer, mainPoint) {
   return [...answerWords].filter((word) => mainPointWords.has(word)).length / answerWords.size;
 }
 
+function quickCheckQuotedTextGrounded(question, explanation) {
+  const quoted = [...String(question || '').matchAll(/["“]([^"”]+)["”]|'([^']+)'/g)].map((match) => String(match[1] || match[2]).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()).filter(Boolean);
+  const normalizedExplanation = String(explanation || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  return quoted.every((phrase) => normalizedExplanation.includes(phrase));
+}
+
 /**
  * Format a single generated node for persistence.
  */
@@ -107,7 +114,8 @@ function postProcessSingleNode(node, index, documentId) {
   const xp = 20 + Math.min(15, sourceFacts.length);
   const summaryText = node.summary || '';
   const quickCheck = node.quickCheck && typeof node.quickCheck.question === 'string' && typeof node.quickCheck.answer === 'string'
-    && quickCheckAnswerSimilarity(node.quickCheck.answer, summaryText) <= 0.6
+    && quickCheckQuotedTextGrounded(node.quickCheck.question, node.breakdown?.[0]?.body || '')
+    && quickCheckAnswerSimilarity(node.quickCheck.answer, summaryText) <= 0.7
     ? { question: node.quickCheck.question.trim(), answer: node.quickCheck.answer.trim() }
     : null;
   const keyConcepts = Array.isArray(node.keyConcepts) ? node.keyConcepts : [];

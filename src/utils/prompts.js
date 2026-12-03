@@ -94,16 +94,22 @@ HOW TO BUILD NODES
   3. "sourcePages": Array of 1-based page numbers for this node (look for '--- Page X ---' markers if present).
   4. "sourceFacts": 4 to 8 short, high-yield items copied from the pages, preserving exact terminology, names, numbers and relationships.
   5. "summary": ONE sentence, at most 25 words. Say what the topic is and why it matters. Do not list items. Use only sourceFacts. Never start with "This section", "This chapter", "The author", or "The document". State the actual fact and include at least one concrete detail or example.
-  6. "quickCheck": An object with exactly "question" and "answer" strings. The question must test ONE specific fact, example, term, or application taken from the source text. Never ask for the main idea or what the section is about. Ask about something NOT already stated in the summary sentence; do not reuse its wording. The answer must be 1 or 2 short sentences from the source text, and must NOT repeat or paraphrase the summary. Do not invent facts.
+  6. "quickCheck": Write ONE recall question based ONLY on the explanation text in breakdown[0], which the student has just read. It must be answerable from that text and test one specific fact, cause, or example, never the main idea. Do not quote labels or terms that are not explained in breakdown[0]. The answer must be 1 or 2 short sentences taken from breakdown[0] and must NOT be identical to the Main point (summary). Never use phrases like "according to the text/conclusion/document". Do not invent facts.
   7. "breakdown": exactly two explanatory slides that teach this one subtopic, following the TEACHING RULES below.
   8. "keyConcepts": 3 to 5 recap items. Each is at most 15 words, starts with its key term in the form "Term: what it is / does", adds at least one specific fact that the summary does not state, and does not repeat another concept or copy breakdown sentences word for word.
-  9. "quiz": One multiple-choice question testing a specific fact, formula, or clinical correlation from this node. It must be answerable from the breakdown.
-     - "question": At most 25 words; ask directly about one specific fact. Never use the pattern "how does X interact with the mechanics of <title>".
-     - "options": Array of 4 plausible options. Draw distractors from OTHER items in the same document (same category as the answer).
+  9. "quiz": One multiple-choice question testing understanding of the subject, answerable from the breakdown.
+     - Ask about a concept, cause, definition, difference, or apply it to a short realistic situation.
+     - NEVER write "according to the text/conclusion/document/author", "which is named/mentioned/described", or "what does the section say". Ask about the subject itself.
+     - Each question has exactly 4 options and exactly 1 correct option. All 3 wrong options must be plausible: use real misconceptions, related concepts from the same source text, or the opposite of the correct idea. A student who has not studied should not be able to eliminate options by common sense.
+     - Never use options that are absurd, unrelated to the topic, jokes, or "all of the above" / "none of the above". Keep all options similar in length and style. The correct option must not be the longest or most detailed.
+     - Use only facts found in the source text. Do not invent facts. Put the correct answer in a random position.
+     - "question": At most 25 words.
+     - "options": Array of exactly 4 plausible options in the same category.
      - Each option is at most 10 words.
      - "correctAnswerIndex": Index (0-3) of the correct answer.
-     - "explanation": At most 30 words explaining why the answer is correct.
-  10. "quiz2": A second multiple-choice question testing a different specific fact from the same node. Follow all the same question, option, answer-index, and explanation limits as "quiz". Do not repeat or rephrase quiz 1.
+     - "explanation": One sentence explaining why the correct option is right, at most 30 words.
+     - "hint": Write a one-sentence hint that nudges the student toward the correct idea without stating the correct answer or repeating its wording.
+  10. "quiz2": A second multiple-choice question testing a different aspect of understanding from the same node. Follow all the same rules as "quiz". Do not repeat or rephrase quiz 1.
   If more facts need explaining than these limits allow, create another node instead of lengthening the text.
   11. "unit": (optional) Chapter or section heading from the document that this node belongs to. Omit if no clear headings.
 
@@ -168,13 +174,15 @@ Return a single valid JSON object with EXACTLY this structure:
         "question": "Direct question about one specific fact, at most 25 words; never ask how a concept interacts with the mechanics of the node title.",
         "options": ["Option A", "Option B", "Option C", "Option D"],
         "correctAnswerIndex": 0,
-        "explanation": "Explanation of at most 30 words."
+      "explanation": "Explanation of at most 30 words.",
+      "hint": "One-sentence hint that nudges toward the right idea without giving away the answer."
       },
       "quiz2": {
         "question": "A different direct question about another specific fact.",
         "options": ["Option A", "Option B", "Option C", "Option D"],
         "correctAnswerIndex": 0,
-        "explanation": "Explanation of at most 30 words."
+      "explanation": "Explanation of at most 30 words.",
+      "hint": "One-sentence hint that nudges toward the right idea without giving away the answer."
       }
     }
   ]
@@ -192,8 +200,8 @@ export const studyPathResponseSchema = {
       sourceFacts: { type: 'array', maxItems: 8, items: { type: 'string' }, description: 'At most 8 short source-grounded facts for this one narrow subtopic.' },
       summary: { type: 'string', description: 'One factual sentence, maximum 25 words, with a concrete detail/example; never start with This section, This chapter, The author, or The document.' },
       quickCheck: { type: 'object', additionalProperties: false, required: ['question', 'answer'], properties: {
-        question: { type: 'string', description: 'Tests one specific source fact, example, term, or application not stated in summary; never asks for the main idea.' },
-        answer: { type: 'string', description: 'One or two short source-grounded sentences that do not repeat or paraphrase summary.' }
+        question: { type: 'string', description: 'One specific recall question answerable only from breakdown[0], testing a fact, cause, or example; no unexplained quoted terms or document references.' },
+        answer: { type: 'string', description: 'One or two short sentences taken from breakdown[0], not identical to summary.' }
       } },
       breakdown: { type: 'array', minItems: 2, maxItems: 2, description: 'Exactly two distinct tutor-like teaching slides, grounded only in sourceFacts.', items: { type: 'object', required: ['heading', 'body'], properties: {
         heading: { type: 'string', description: 'Specific slide heading, maximum 8 words.' },
@@ -201,17 +209,19 @@ export const studyPathResponseSchema = {
         memoryTip: { type: 'string', description: 'Slide 2 only: one source-grounded mnemonic or analogy/memory hook, maximum 20 words; omit on slide 1.' }
       } } },
       keyConcepts: { type: 'array', minItems: 3, maxItems: 5, items: { type: 'string', description: 'At most 15 words; start with the key term (Term: what it is/does); add specific detail absent from summary and not repeated by another concept.' } },
-      quiz: { type: 'object', required: ['question', 'options', 'correctAnswerIndex', 'explanation'], properties: {
-        question: { type: 'string', description: 'Direct question on one specific fact, maximum 25 words. Never use the mechanics interaction template.' },
-        options: { type: 'array', minItems: 4, maxItems: 4, items: { type: 'string', description: 'One of exactly four same-category answer options, maximum 10 words.' } },
+      quiz: { type: 'object', required: ['question', 'options', 'correctAnswerIndex', 'explanation', 'hint'], properties: {
+        question: { type: 'string', description: 'Subject understanding question about a concept, cause, definition, difference, or realistic application; never refer to the source document; maximum 25 words.' },
+        options: { type: 'array', minItems: 4, maxItems: 4, items: { type: 'string', description: 'Exactly four distinct plausible, related options of similar length and style, maximum 10 words; no absurd choices or all/none of the above.' } },
         correctAnswerIndex: { type: 'integer', minimum: 0, maximum: 3, description: 'Index of the correct option.' },
-        explanation: { type: 'string', description: 'Maximum 30 words.' }
+        explanation: { type: 'string', description: 'One sentence explaining why the correct option is right, maximum 30 words.' },
+        hint: { type: 'string', description: 'One sentence nudging toward the correct idea without stating the answer or repeating its wording.' }
       } },
-      quiz2: { type: 'object', required: ['question', 'options', 'correctAnswerIndex', 'explanation'], properties: {
-        question: { type: 'string', description: 'Second distinct direct question on a different specific fact, maximum 25 words.' },
-        options: { type: 'array', minItems: 4, maxItems: 4, items: { type: 'string', description: 'One of exactly four same-category answer options, maximum 10 words.' } },
+      quiz2: { type: 'object', required: ['question', 'options', 'correctAnswerIndex', 'explanation', 'hint'], properties: {
+        question: { type: 'string', description: 'Second distinct subject understanding question; never refer to the source document; maximum 25 words.' },
+        options: { type: 'array', minItems: 4, maxItems: 4, items: { type: 'string', description: 'Exactly four distinct plausible, related options of similar length and style, maximum 10 words; no absurd choices or all/none of the above.' } },
         correctAnswerIndex: { type: 'integer', minimum: 0, maximum: 3, description: 'Index of the correct option.' },
-        explanation: { type: 'string', description: 'Maximum 30 words.' }
+        explanation: { type: 'string', description: 'One sentence explaining why the correct option is right, maximum 30 words.' },
+        hint: { type: 'string', description: 'One sentence nudging toward the correct idea without stating the answer or repeating its wording.' }
       } }
     } } }
   }

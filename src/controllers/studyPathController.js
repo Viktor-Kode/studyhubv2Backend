@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import fs from 'fs';
 import StudyPath from '../models/StudyPath.js';
 import StudyPathLessonEvent from '../models/StudyPathLessonEvent.js';
+import { studyPathQuizSchema } from '../validators/studyPathValidators.js';
 import User from '../models/User.js';
 import { parseDocumentBuffer } from '../utils/documentParser.js';
 import { studyPathSystemPrompt, challengePrompt } from '../utils/prompts.js';
@@ -23,6 +24,7 @@ import { getOrGenerateNodeAudio, buildNodeNarration } from '../services/studyPat
 
 const BANNED_FILLER_REGEX = /(fundamental principles|core terminology|key ideas build|introduction to (the )?primary concepts|^definition$)/i;
 const QUIZ_TEMPLATE_REGEX = /how does .{1,120} interact with the (overall )?mechanics of/i;
+const QUIZ_DOCUMENT_REFERENCE_REGEX = /\b(?:according to|the conclusion|the document|the author|the text|is named|is mentioned)\b/i;
 const wordCount = (value) => String(value || '').trim().split(/\s+/).filter(Boolean).length;
 const GROUNDING_STOP_WORDS = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'by', 'for', 'from', 'in', 'into', 'is', 'it', 'of', 'on', 'or', 'that', 'the', 'their', 'this', 'to', 'was', 'were', 'with']);
 const BREAKDOWN_FILLER_REGEX = /\b(?:overview of|discusses?)\b|\b(?:include|includes|including|contain|contains|cover|covers|covering)\b[^.!?]{0,180}\b(?:and others|etcetera|etc\.|various|several|many)\b|\b(?:various|several|many)\s+(?:[a-z]+\s+){0,2}(?:muscles?|joints?|structures?|regions?|functions?|features?|parts?)\b|with specific (?:actions|nerve supply|attachments)/i;
@@ -80,6 +82,12 @@ function quickCheckAnswerSimilarity(answer, mainPoint) {
   if (!answerWords.size) return 0;
   const sharedWords = [...answerWords].filter((word) => mainPointWords.has(word)).length;
   return sharedWords / answerWords.size;
+}
+
+function quickCheckQuotedTextGrounded(question, explanation) {
+  const quoted = [...String(question || '').matchAll(/["“]([^"”]+)["”]|'([^']+)'/g)].map((match) => normalizeGroundingText(match[1] || match[2])).filter(Boolean);
+  const normalizedExplanation = normalizeGroundingText(explanation);
+  return quoted.every((phrase) => normalizedExplanation.includes(phrase));
 }
 
 function firstSentence(value) {
@@ -165,10 +173,12 @@ export function validateStudyPathNodes(nodes, extractedText = '') {
     if (quickCheck != null && (typeof quickCheck.question !== 'string' || !quickCheck.question.trim() || typeof quickCheck.answer !== 'string' || !quickCheck.answer.trim())) {
       problems.push(`Node ${nodeNum} quickCheck must contain non-empty question and answer strings.`);
     } else if (quickCheck) {
+      const explanation = String(node.breakdown?.[0]?.body || '');
       const answerSentences = quickCheck.answer.trim().split(/(?<=[.!?])\s+/).filter(Boolean);
       if (wordCount(quickCheck.answer) > 45 || answerSentences.length > 2) problems.push(`Node ${nodeNum} quickCheck.answer must be 1 or 2 short sentences.`);
-      if (quickCheckAnswerSimilarity(quickCheck.answer, node.summary) > 0.6) {
-        problems.push(`Node ${nodeNum} quickCheck.answer is too similar to the summary; ask about a different source fact.`);
+      if (!quickCheckQuotedTextGrounded(quickCheck.question, explanation)) problems.push(`Node ${nodeNum} quickCheck.question quotes a label or term not explained in breakdown[0].`);
+      if (quickCheckAnswerSimilarity(quickCheck.answer, node.summary) > 0.7) {
+        problems.push(`Node ${nodeNum} quickCheck.answer is more than 70 percent the same words as the Main point.`);
       }
     }
     const normalizedSummary = normalizeGroundingText(node.summary);
@@ -244,12 +254,21 @@ export function validateStudyPathNodes(nodes, extractedText = '') {
     }
     for (const field of ['quiz', 'quiz2']) {
       const quiz = node[field];
+      const quizParse = studyPathQuizSchema.safeParse(quiz);
+      if (!quizParse.success) problems.push(`Node ${nodeNum} ${field} failed quiz schema validation: ${quizParse.error.issues.map((issue) => issue.path.join('.') || 'quiz').join(', ')}`);
       if (!quiz || typeof quiz.question !== 'string' || !quiz.question.trim()) {
         problems.push(`Node ${nodeNum} is missing ${field}.question`);
         continue;
       }
       if (!Array.isArray(quiz.options) || quiz.options.length !== 4 || quiz.options.some((option) => typeof option !== 'string' || !option.trim())) {
         problems.push(`Node ${nodeNum} ${field}.options must contain exactly 4 non-empty options`);
+      } else {
+        const normalizedOptions = quiz.options.map((option) => normalizeGroundingText(option));
+        if (new Set(normalizedOptions).size !== 4) problems.push(`Node ${nodeNum} ${field}.options must contain exactly 4 distinct options`);
+        const correct = quiz.options[quiz.correctAnswerIndex];
+        const otherLengths = quiz.options.filter((_, index) => index !== quiz.correctAnswerIndex).map((option) => wordCount(option));
+        const otherAverage = otherLengths.reduce((sum, length) => sum + length, 0) / (otherLengths.length || 1);
+        if (typeof correct === 'string' && wordCount(correct) > 1.5 * otherAverage) problems.push(`Node ${nodeNum} ${field} correct option is more than 1.5 times longer than the average of the others`);
       }
       if (!Number.isInteger(quiz.correctAnswerIndex) || quiz.correctAnswerIndex < 0 || quiz.correctAnswerIndex > 3) {
         problems.push(`Node ${nodeNum} ${field}.correctAnswerIndex must be from 0 to 3`);
@@ -257,6 +276,8 @@ export function validateStudyPathNodes(nodes, extractedText = '') {
       if (typeof quiz.explanation !== 'string' || !quiz.explanation.trim()) {
         problems.push(`Node ${nodeNum} ${field}.explanation is missing`);
       }
+      if (typeof quiz.hint !== 'string' || !quiz.hint.trim()) problems.push(`Node ${nodeNum} ${field}.hint is missing`);
+      if (QUIZ_DOCUMENT_REFERENCE_REGEX.test(String(quiz.question || ''))) problems.push(`Node ${nodeNum} ${field}.question refers to the source document instead of testing the subject`);
     }
     for (const field of ['quiz', 'quiz2']) {
       if (QUIZ_TEMPLATE_REGEX.test(String(node[field]?.question || ''))) {
@@ -446,6 +467,7 @@ export function autoRepairStudyPathNodes(nodes, extractedText = '') {
       let options = Array.isArray(rawQuiz?.options) ? rawQuiz.options.map((opt) => String(opt || '').trim()).filter(Boolean) : [];
       let correctAnswerIndex = typeof rawQuiz?.correctAnswerIndex === 'number' ? rawQuiz.correctAnswerIndex : 0;
       let explanation = String(rawQuiz?.explanation || '').trim();
+      let hint = String(rawQuiz?.hint || '').trim();
 
       if (!question) {
         question = defaultQuestion;
@@ -474,7 +496,8 @@ export function autoRepairStudyPathNodes(nodes, extractedText = '') {
         question,
         options,
         correctAnswerIndex,
-        explanation
+        explanation,
+        ...(hint ? { hint } : {})
       };
     };
 
@@ -702,6 +725,9 @@ async function callDeepSeekForStudyPath({
 
 async function generateAndVerify({ rawText, title, totalPages }) {
   let parsedData = await callDeepSeekForStudyPath({ rawText, title, totalPages });
+  let questionsGenerated = (parsedData?.nodes || []).reduce((count, node) => count + ['quiz', 'quiz2'].filter((field) => node?.[field]?.question).length, 0);
+  let questionsRegenerated = 0;
+  let questionsDropped = 0;
   if (Array.isArray(parsedData?.nodes) && parsedData.nodes.length > 0) {
     parsedData.nodes = autoRepairStudyPathNodes(parsedData.nodes, rawText);
   }
@@ -717,6 +743,9 @@ async function generateAndVerify({ rawText, title, totalPages }) {
     console.warn(`[generateStudyPath] Validation issues before repair ${attempt}:`, repairIssues);
     try {
       parsedData = await callDeepSeekForStudyPath({ rawText, title, totalPages, retryProblems: repairIssues });
+      const retryQuestionCount = (parsedData?.nodes || []).reduce((count, node) => count + ['quiz', 'quiz2'].filter((field) => node?.[field]?.question).length, 0);
+      questionsGenerated += retryQuestionCount;
+      questionsRegenerated += retryQuestionCount;
       if (Array.isArray(parsedData?.nodes) && parsedData.nodes.length > 0) {
         parsedData.nodes = autoRepairStudyPathNodes(parsedData.nodes, rawText);
       }
@@ -724,9 +753,9 @@ async function generateAndVerify({ rawText, title, totalPages }) {
       missing = getMissing(parsedData);
       repairIssues = [...validationProblems];
       if (missing.length) repairIssues.push(`These pages are not covered by any node: ${missing.join(', ')}. Add nodes for them or list them in skippedPages if they have no study content.`);
-      if (attempt === 1 && repairIssues.some((problem) => /quickCheck\.answer is too similar to the summary/i.test(problem))) {
+      if (attempt === 1 && repairIssues.some((problem) => /quickCheck\.(?:question quotes|answer is more than 70 percent)/i.test(problem))) {
         const invalidNodeIds = new Set(validationProblems
-          .filter((problem) => /quickCheck\.answer is too similar to the summary/i.test(problem))
+          .filter((problem) => /quickCheck\.(?:question quotes|answer is more than 70 percent)/i.test(problem))
           .map((problem) => Number(problem.match(/^Node (\d+)/)?.[1])));
         parsedData.nodes = parsedData.nodes.map((node, index) => invalidNodeIds.has(Number(node.id ?? index + 1)) ? { ...node, quickCheck: null } : node);
         validationProblems = validateStudyPathNodes(parsedData.nodes, rawText);
@@ -744,7 +773,47 @@ async function generateAndVerify({ rawText, title, totalPages }) {
   if (Array.isArray(parsedData?.nodes) && parsedData.nodes.length > 0) {
     parsedData.nodes = autoRepairStudyPathNodes(parsedData.nodes, rawText);
     validationProblems = validateStudyPathNodes(parsedData.nodes, rawText);
+    for (const node of parsedData.nodes) {
+      for (const field of ['quiz', 'quiz2']) {
+        const quiz = node[field];
+        const options = Array.isArray(quiz?.options) ? quiz.options : [];
+        const distinct = new Set(options.map((option) => normalizeGroundingText(option))).size === 4;
+        const otherLengths = options.filter((_, index) => index !== quiz?.correctAnswerIndex).map(wordCount);
+        const average = otherLengths.reduce((sum, length) => sum + length, 0) / (otherLengths.length || 1);
+        const valid = quiz && studyPathQuizSchema.safeParse(quiz).success && typeof quiz.hint === 'string' && quiz.hint.trim() && typeof quiz.question === 'string' && !QUIZ_DOCUMENT_REFERENCE_REGEX.test(quiz.question) && options.length === 4 && distinct && Number.isInteger(quiz.correctAnswerIndex) && quiz.correctAnswerIndex >= 0 && quiz.correctAnswerIndex < 4 && wordCount(options[quiz.correctAnswerIndex]) <= 1.5 * average;
+        if (!valid) {
+          if (quiz?.question) questionsDropped++;
+          node[field] = null;
+        }
+      }
+      if (!node.quiz?.question && !node.quiz2?.question) {
+        const repairPrompt = `Regenerate only the quiz and quiz2 fields for this lesson node, using only its sourceFacts and lesson content. Return JSON with exactly quiz and quiz2. Write subject-understanding multiple-choice questions about a concept, cause, definition, difference, or realistic application. Never refer to according to the text/conclusion/document/author, which is named/mentioned/described, or what the section says. Each question has exactly four distinct options and exactly one correct answer; all three distractors must be plausible and related, with similar length and style. No absurd, unrelated, joke, all-of-the-above, or none-of-the-above options. Correct answer must not be more than 1.5 times the average length of the other options. Use only source facts, randomize the correct position, and include a one-sentence explanation and a one-sentence hint that nudges toward the correct idea without stating the answer or repeating its wording.\nNode: ${JSON.stringify({ title: node.title, sourceFacts: node.sourceFacts, summary: node.summary, breakdown: node.breakdown })}`;
+        try {
+          const regenerated = await callDeepSeekForJson(repairPrompt, { maxTokens: 1200 });
+          questionsRegenerated += 2;
+          questionsGenerated += 2;
+          node.quiz = regenerated.quiz;
+          node.quiz2 = regenerated.quiz2;
+          for (const field of ['quiz', 'quiz2']) {
+            const quiz = node[field];
+            const options = Array.isArray(quiz?.options) ? quiz.options : [];
+            const lengths = options.filter((_, index) => index !== quiz?.correctAnswerIndex).map(wordCount);
+            const average = lengths.reduce((sum, length) => sum + length, 0) / (lengths.length || 1);
+            if (!studyPathQuizSchema.safeParse(quiz).success || !quiz?.hint?.trim() || !quiz?.question || QUIZ_DOCUMENT_REFERENCE_REGEX.test(quiz.question) || options.length !== 4 || new Set(options.map(normalizeGroundingText)).size !== 4 || !Number.isInteger(quiz.correctAnswerIndex) || quiz.correctAnswerIndex < 0 || quiz.correctAnswerIndex > 3 || wordCount(options[quiz.correctAnswerIndex]) > 1.5 * average) {
+              if (quiz?.question) questionsDropped++;
+              node[field] = null;
+            }
+          }
+        } catch (error) {
+          console.warn('[generateStudyPath] Quiz-only regeneration failed:', error.message);
+        }
+      }
+    }
+    // A node without any usable quiz item is omitted rather than exposed as a lesson with zero questions.
+    parsedData.nodes = parsedData.nodes.filter((node) => node.quiz?.question || node.quiz2?.question);
   }
+
+  console.info(`[generateStudyPath] Quiz question metrics: questions_generated=${questionsGenerated}, questions_regenerated=${questionsRegenerated}, questions_dropped=${questionsDropped}`);
 
   return { parsedData, validationProblems, uncovered: missing };
 }
@@ -762,7 +831,8 @@ function postProcessNodes(rawNodes, documentId) {
 
     const summaryText = node.summary || '';
     const quickCheck = node.quickCheck && typeof node.quickCheck.question === 'string' && typeof node.quickCheck.answer === 'string'
-      && quickCheckAnswerSimilarity(node.quickCheck.answer, summaryText) <= 0.6
+      && quickCheckQuotedTextGrounded(node.quickCheck.question, node.breakdown?.[0]?.body || '')
+      && quickCheckAnswerSimilarity(node.quickCheck.answer, summaryText) <= 0.7
       ? { question: node.quickCheck.question.trim(), answer: node.quickCheck.answer.trim() }
       : null;
     const keyConcepts = Array.isArray(node.keyConcepts) ? node.keyConcepts : [];
@@ -795,7 +865,8 @@ function postProcessNodes(rawNodes, documentId) {
         question: rawQuiz.question || '',
         options,
         correctAnswerIndex: correctIdx,
-        explanation: rawQuiz.explanation || ''
+        explanation: rawQuiz.explanation || '',
+        ...(typeof rawQuiz.hint === 'string' && rawQuiz.hint.trim() ? { hint: rawQuiz.hint.trim() } : {})
       };
     };
 
@@ -1574,8 +1645,8 @@ export const regenerateStudyPathNode = async (req, res) => {
     if (!sourceText) return res.status(422).json({ success: false, message: 'Source pages are unavailable for this node.' });
     if (!getEnv('DEEPSEEK_API_KEY')) return res.status(503).json({ success: false, message: 'DeepSeek is not configured on the server.' });
 
-    const prompt = `Regenerate only summary, breakdown, keyConcepts, quiz, and quiz2 for this node, using only the source pages and sourceFacts below. Return JSON with exactly those five fields. Keep the node to this one narrow subtopic. summary: exactly one sentence, maximum 25 words, what the topic is and why it matters. breakdown: exactly two slides. Slide 1 has heading (maximum 8 words) and body (3-4 short sentences, 50-80 words) explaining what it is, how it works, and why; include a reasoning connector (because, so, which means, therefore, by, when, causes, leads to, allows, or results in). Slide 2 has heading (maximum 8 words), body (3-4 short sentences, 40-70 words) explaining a source-grounded practical consequence, example, or common mistake, and memoryTip (one line, maximum 20 words). Both bodies must teach rather than list, define technical terms plainly the first time, use simple language and short sentences, and mark 1-3 important terms with **double asterisks**. At least four distinct content words over four letters in each body must occur in sourceFacts. Do not copy more than 12 consecutive words from any sourceFact. Slide 2 must not repeat any slide 1 sentence. Never use includes, covers, discusses, overview of, various, several, or "with specific actions/nerve supply/attachments" as the substance. Never add facts, names, numbers, or clinical claims beyond sourceFacts. keyConcepts: 3-5 recap items of at most 15 words each, starting "Term: fact" and not copying breakdown sentences. Create two distinct quiz questions answerable from breakdown and grounded in different source facts. For each quiz, question at most 25 words, four same-category options at most 10 words each, correctAnswerIndex 0-3, explanation at most 30 words.\nTitle: ${node.title}\nExisting source facts: ${JSON.stringify(node.sourceFacts || [])}\nSource pages: ${sourceText}`;
-    const promptWithQuickCheck = `${prompt}\n\nOVERRIDE: Return exactly six fields: summary, quickCheck, breakdown, keyConcepts, quiz, quiz2. Write quickCheck with question and answer strings. Test one specific source fact, example, term, or application that is not already stated in summary; never ask for the main idea. Answer in 1-2 short source-grounded sentences that do not repeat or paraphrase summary. Never start summary with "This section", "This chapter", "The author", or "The document"; state an actual fact and include a concrete detail or example.`;
+    const prompt = `Regenerate only summary, breakdown, keyConcepts, quiz, and quiz2 for this node, using only the source pages and sourceFacts below. Return JSON with exactly those five fields. Keep the node to this one narrow subtopic. summary: exactly one sentence, maximum 25 words, what the topic is and why it matters. breakdown: exactly two slides. Slide 1 has heading (maximum 8 words) and body (3-4 short sentences, 50-80 words) explaining what it is, how it works, and why; include a reasoning connector (because, so, which means, therefore, by, when, causes, leads to, allows, or results in). Slide 2 has heading (maximum 8 words), body (3-4 short sentences, 40-70 words) explaining a source-grounded practical consequence, example, or common mistake, and memoryTip (one line, maximum 20 words). Both bodies must teach rather than list, define technical terms plainly the first time, use simple language and short sentences, and mark 1-3 important terms with **double asterisks**. At least four distinct content words over four letters in each body must occur in sourceFacts. Do not copy more than 12 consecutive words from any sourceFact. Slide 2 must not repeat any slide 1 sentence. Never use includes, covers, discusses, overview of, various, several, or "with specific actions/nerve supply/attachments" as the substance. Never add facts, names, numbers, or clinical claims beyond sourceFacts. keyConcepts: 3-5 recap items of at most 15 words each, starting "Term: fact" and not copying breakdown sentences. QUIZ RULES: Write multiple-choice questions that test UNDERSTANDING of the subject: ask about a concept, cause, definition, difference, or apply it to a short realistic situation. NEVER write "according to the text/conclusion/document/author", "which is named/mentioned/described", or "what does the section say"; ask about the subject itself. Each has exactly 4 distinct options and exactly 1 correct option. All 3 wrong options must be plausible, using real misconceptions, related concepts from the same source, or the opposite of the correct idea. Never use absurd, unrelated, joke, all-of-the-above, or none-of-the-above options. Keep options similar in length and style; the correct option must not be the longest or most detailed. Use only source facts, randomize correct position, and add a one-sentence explanation of why the answer is right.\nTitle: ${node.title}\nExisting source facts: ${JSON.stringify(node.sourceFacts || [])}\nSource pages: ${sourceText}`;
+    const promptWithQuickCheck = `${prompt}\n\nOVERRIDE: Return exactly six fields: summary, quickCheck, breakdown, keyConcepts, quiz, quiz2. Write ONE Quick check recall question based ONLY on breakdown[0].body, the explanation the student has just read. It must be answerable from that text and test one specific fact, cause, or example, not the main idea. Do not quote labels or terms not explained in breakdown[0]. Answer in 1-2 short sentences taken from breakdown[0].body and not identical to summary. Never use "according to the text/conclusion/document". Do not invent facts. Include a one-sentence hint in each quiz and quiz2 that nudges the student toward the correct idea without stating the answer or repeating its wording. Keep each explanation to one sentence explaining why the correct option is right. Never start summary with "This section", "This chapter", "The author", or "The document"; state an actual fact and include a concrete detail or example.`;
     let generated = await callDeepSeekForJson(promptWithQuickCheck, { maxTokens: 4000 });
     let problems = validateStudyPathNodes([{ ...node.toObject(), ...generated }], sourceText);
     if (problems.length) {
@@ -1583,9 +1654,9 @@ export const regenerateStudyPathNode = async (req, res) => {
       generated = await callDeepSeekForJson(retryPrompt, { maxTokens: 4000 });
       problems = validateStudyPathNodes([{ ...node.toObject(), ...generated }], sourceText);
     }
-    if (problems.some((problem) => /quickCheck\.answer is too similar to the summary/i.test(problem))) {
+    if (problems.some((problem) => /quickCheck\.(?:question quotes|answer is more than 70 percent)/i.test(problem))) {
       generated.quickCheck = null;
-      problems = problems.filter((problem) => !/quickCheck\.answer is too similar to the summary/i.test(problem));
+      problems = problems.filter((problem) => !/quickCheck\.(?:question quotes|answer is more than 70 percent)/i.test(problem));
     }
     if (problems.length) return res.status(422).json({ success: false, message: 'DeepSeek returned content outside the lesson limits after retry.', issues: problems });
     node.summary = generated.summary;
@@ -1597,6 +1668,7 @@ export const regenerateStudyPathNode = async (req, res) => {
     node.lessonContent.keyConcepts = generated.keyConcepts;
     node.quiz = generated.quiz;
     node.quiz2 = generated.quiz2;
+    node.quizResults = [];
     if (pathRecord.challenge) pathRecord.challenge.stale = true;
     await pathRecord.save();
     await incrementAIUsage(req.user._id);
@@ -2248,7 +2320,7 @@ export const generateStudyPathChallenge = getChallenge;
 export const updateNodeStatus = async (req, res) => {
   try {
     const { topicId, nodeId } = req.params;
-    const { status } = req.body;
+    const { status, quizResults } = req.body;
     const targetId = parseInt(nodeId, 10);
 
     const pathRecord = await StudyPath.findOne({ topicId });
@@ -2273,6 +2345,15 @@ export const updateNodeStatus = async (req, res) => {
 
     if (nodeIndex !== -1) {
       const prevStatus = pathRecord.nodes[nodeIndex].status;
+      const targetNode = pathRecord.nodes[nodeIndex];
+      if (Array.isArray(quizResults) && !targetNode.isFinalQuiz) {
+        targetNode.quizResults = ['quiz1', 'quiz2'].map((questionKey) => {
+          const item = quizResults.find((candidate) => candidate?.questionKey === questionKey);
+          return item && [1, 2].includes(item.attempts) && ['correct', 'correct_with_help', 'revealed'].includes(item.result)
+            ? { questionKey, attempts: item.attempts, result: item.result }
+            : null;
+        }).filter(Boolean);
+      }
       pathRecord.nodes[nodeIndex].status = status;
 
       if (status === 'completed' && nodeIndex + 1 < pathRecord.nodes.length) {
@@ -2288,7 +2369,11 @@ export const updateNodeStatus = async (req, res) => {
         const userId = req.user?._id || pathRecord.userId;
         await logUserActivity({ userId: req.user?._id, type: 'study_node_completed', title: 'Completed study node', subtitle: pathRecord.nodes[nodeIndex]?.title || `Node ${targetId}`, metadata: { topicId, mapTitle: pathRecord.title, nodeId: targetId, nodeTitle: pathRecord.nodes[nodeIndex]?.title } });
         if (userId && userId !== 'anonymous-user') {
-          const xpAmt = pathRecord.nodes[nodeIndex]?.xp || 15;
+          const xpBase = pathRecord.nodes[nodeIndex]?.xp || 15;
+          const storedResults = pathRecord.nodes[nodeIndex]?.quizResults || [];
+          const xpAmt = !pathRecord.nodes[nodeIndex]?.isFinalQuiz && Array.isArray(quizResults)
+            ? Math.round(xpBase * storedResults.reduce((sum, item) => sum + (item.result === 'correct' ? 1 : item.result === 'correct_with_help' ? 0.5 : 0), 0) / 2)
+            : xpBase;
           await awardXP(userId, xpAmt).catch(() => {});
         }
       }
@@ -2310,12 +2395,22 @@ export const logStudyPathLessonEvent = async (req, res) => {
   try {
     const { topicId, nodeId } = req.params;
     const targetNodeId = Number(nodeId);
-    const { event, result } = req.body || {};
-    if (!Number.isInteger(targetNodeId) || !['lesson_opened', 'quick_check_answered'].includes(event)) {
+    const { event, result, quizKey, attempt } = req.body || {};
+    const supportedEvents = ['lesson_opened', 'quick_check_answered', 'quiz_answer_wrong', 'quiz_answered', 'quiz_revealed'];
+    if (!Number.isInteger(targetNodeId) || !supportedEvents.includes(event)) {
       return res.status(400).json({ success: false, message: 'Invalid lesson event.' });
     }
     if (event === 'quick_check_answered' && !['knew', 'not_yet'].includes(result)) {
       return res.status(400).json({ success: false, message: 'A quick check result is required.' });
+    }
+    if (event.startsWith('quiz_') && (!['quiz1', 'quiz2'].includes(quizKey) || ![1, 2].includes(attempt))) {
+      return res.status(400).json({ success: false, message: 'A quiz question key and attempt number are required.' });
+    }
+    if (event === 'quiz_answered' && !['correct', 'correct_with_help'].includes(result)) {
+      return res.status(400).json({ success: false, message: 'A valid quiz answer result is required.' });
+    }
+    if (event === 'quiz_revealed' && (attempt !== 2 || result !== 'revealed')) {
+      return res.status(400).json({ success: false, message: 'A revealed answer must be the second attempt.' });
     }
 
     const pathRecord = await StudyPath.findOne({ topicId });
@@ -2328,13 +2423,25 @@ export const logStudyPathLessonEvent = async (req, res) => {
       node.quickCheckResult = result;
       await pathRecord.save();
     }
+    if (event.startsWith('quiz_')) {
+      if (!Array.isArray(node.quizResults)) node.quizResults = [];
+      const resolvedResult = event === 'quiz_revealed' ? 'revealed' : event === 'quiz_answered' ? result : null;
+      const previous = (node.quizResults || []).find((item) => item.questionKey === quizKey);
+      const nextResult = { questionKey: quizKey, attempts: attempt, result: resolvedResult };
+      if (previous) {
+        if (previous.attempts <= attempt && !(previous.attempts === attempt && previous.result && !resolvedResult)) Object.assign(previous, nextResult);
+      } else node.quizResults.push(nextResult);
+      await pathRecord.save();
+    }
     await StudyPathLessonEvent.create({
       userId: req.user?._id?.toString() || null,
       anonymousSessionId: pathRecord.anonymousSessionId || null,
       topicId,
       nodeId: targetNodeId,
       event,
-      result: event === 'quick_check_answered' ? result : null
+      result: event === 'quick_check_answered' || event.startsWith('quiz_') ? result : null,
+      quizKey: event.startsWith('quiz_') ? quizKey : null,
+      attempt: event.startsWith('quiz_') ? attempt : null
     });
     return res.status(200).json({ success: true, quickCheckResult: node.quickCheckResult || null });
   } catch (error) {

@@ -19,6 +19,12 @@ const quickCheckSchema = new mongoose.Schema({
   answer: { type: String, default: '' }
 }, { _id: false });
 
+const quizResultSchema = new mongoose.Schema({
+  questionKey: { type: String, enum: ['quiz1', 'quiz2'], required: true },
+  attempts: { type: Number, enum: [1, 2], required: true },
+  result: { type: String, enum: ['correct', 'correct_with_help', 'revealed'], default: null }
+}, { _id: false });
+
 const learningNodeSchema = new mongoose.Schema({
   id: { type: Number, required: true },
   title: { type: String, required: true },
@@ -48,6 +54,7 @@ const learningNodeSchema = new mongoose.Schema({
   },
   quiz: quizItemSchema,
   quiz2: quizItemSchema,
+  quizResults: { type: [quizResultSchema], default: [] },
   finalQuiz: [quizItemSchema],
   isSummary: { type: Boolean, default: false },
   isFinalQuiz: { type: Boolean, default: false },
