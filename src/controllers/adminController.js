@@ -1468,10 +1468,10 @@ export const getStudyEngagementStats = async (req, res) => {
             StudyPath.aggregate([
                 { $match: { createdAt: { $gte: validStudyPathCreatedAfter } } },
                 { $group: {
-                    _id: { $ifNull: ['$isDemo', '$isAnonymousTrial'] },
+                    _id: { $eq: ['$topicId', 'demo-research-methods-statistics-university'] },
                     paths: { $sum: 1 },
                     users: { $addToSet: '$userId' },
-                    completedLesson1: { $sum: { $cond: [{ $gte: [{ $ifNull: ['$completedLessons', { $size: { $filter: { input: { $ifNull: ['$nodes', []] }, as: 'node', cond: { $eq: ['$$node.status', 'completed'] } } } }] }, 1] }, 1, 0] } }
+                    completedLesson1: { $sum: { $cond: [{ $eq: [{ $arrayElemAt: ['$nodes.status', 0] }, 'completed'] }, 1, 0] } }
                 } },
                 { $project: { paths: 1, users: { $size: '$users' }, completedLesson1: 1 } }
             ])
