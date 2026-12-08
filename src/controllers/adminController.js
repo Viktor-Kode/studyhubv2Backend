@@ -1421,6 +1421,8 @@ export const getStudyEngagementStats = async (req, res) => {
         const launchPath = await StudyPath.findOne().sort({ createdAt: 1 }).select('createdAt').lean();
         const launchDate = launchPath?.createdAt || null;
         const sinceLaunch = req.query.sinceLaunch === 'true';
+        const studyPathCreatedAfter = req.query.studyPathCreatedAfter ? new Date(req.query.studyPathCreatedAfter) : new Date('2026-11-03T00:00:00.000Z');
+        const validStudyPathCreatedAfter = Number.isNaN(studyPathCreatedAfter.getTime()) ? new Date('2026-11-03T00:00:00.000Z') : studyPathCreatedAfter;
         const scopedUserIds = sinceLaunch && launchDate
             ? await User.find({ createdAt: { $gte: launchDate } }).distinct('_id')
             : sinceLaunch ? [] : null;
@@ -1434,7 +1436,7 @@ export const getStudyEngagementStats = async (req, res) => {
         ] };
         const scopedPaidFilter = scopedUserIds ? { $and: [paidFilter, { _id: { $in: scopedUserIds } }] } : paidFilter;
         const [totalUsers, activePaths, completedPathActivity, cbtActivity, flashcardActivity,
-            usersWithPaths, paidCount, freeLimitEvents, cbtResultCount, cbtWithUserIdCount] = await Promise.all([
+            usersWithPaths, paidCount, freeLimitEvents, cbtResultCount, cbtWithUserIdCount, studyPathCreationSummary] = await Promise.all([
             scopedUserIds ? scopedUserIds.length : User.countDocuments(),
             StudyPath.aggregate([
                 { $match: { userId: scopeMatch } },
@@ -1462,7 +1464,17 @@ export const getStudyEngagementStats = async (req, res) => {
             User.countDocuments(scopedPaidFilter),
             PaywallEvent.distinct('userId', { action: 'PAYWALL_TRIGGERED', 'context.feature': 'study_map', 'context.total_maps_created': { $gte: 3 }, ...(scopedUserIds ? { userId: { $in: scopedUserIds } } : {}) }),
             CBTResult.countDocuments(),
-            CBTResult.countDocuments({ studentId: { $type: 'objectId' } })
+            CBTResult.countDocuments({ studentId: { $type: 'objectId' } }),
+            StudyPath.aggregate([
+                { $match: { createdAt: { $gte: validStudyPathCreatedAfter } } },
+                { $group: {
+                    _id: { $ifNull: ['$isDemo', '$isAnonymousTrial'] },
+                    paths: { $sum: 1 },
+                    users: { $addToSet: '$userId' },
+                    completedLesson1: { $sum: { $cond: [{ $gte: [{ $ifNull: ['$completedLessons', { $size: { $filter: { input: { $ifNull: ['$nodes', []] }, as: 'node', cond: { $eq: ['$$node.status', 'completed'] } } } }] }, 1] }, 1, 0] } }
+                } },
+                { $project: { paths: 1, users: { $size: '$users' }, completedLesson1: 1 } }
+            ])
         ]);
 
         const activityByUser = new Map();
@@ -1496,7 +1508,8 @@ export const getStudyEngagementStats = async (req, res) => {
             studyPaths: { users: usersWithPaths.length, percentOfUsers: totalUsers ? Math.round(usersWithPaths.length / totalUsers * 1000) / 10 : 0, rows: studyPathUsers },
             funnel: { signedUp: totalUsers, createdStudyPath: usersWithPaths.length, tookCbt: cbtActivity.length, usedFreeLimit: freeLimitEvents.length, paid: paidCount },
             launchDate,
-            cbtRecords: { total: cbtResultCount, withUserId: cbtWithUserIdCount, withoutUserId: cbtResultCount - cbtWithUserIdCount }
+            cbtRecords: { total: cbtResultCount, withUserId: cbtWithUserIdCount, withoutUserId: cbtResultCount - cbtWithUserIdCount },
+            studyPathCreationSummary: { createdAfter: validStudyPathCreatedAfter, groups: studyPathCreationSummary }
         });
     } catch (err) {
         console.error('[Admin] Study engagement stats error:', err.message);
