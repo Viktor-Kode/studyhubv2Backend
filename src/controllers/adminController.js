@@ -19,6 +19,7 @@ import PaywallEvent from '../models/PaywallEvent.js';
 import ExplanationCache from '../models/ExplanationCache.js';
 import UserActivity from '../models/UserActivity.js';
 import StudyPath from '../models/StudyPath.js';
+import FunnelEvent from '../models/FunnelEvent.js';
 import { PLANS } from '../config/plans.js';
 import { syncRoleFromFirestore } from '../utils/firestoreUserSync.js';
 
@@ -1423,6 +1424,9 @@ export const getStudyEngagementStats = async (req, res) => {
         const sinceLaunch = req.query.sinceLaunch === 'true';
         const studyPathCreatedAfter = req.query.studyPathCreatedAfter ? new Date(req.query.studyPathCreatedAfter) : new Date('2026-11-03T00:00:00.000Z');
         const validStudyPathCreatedAfter = Number.isNaN(studyPathCreatedAfter.getTime()) ? new Date('2026-11-03T00:00:00.000Z') : studyPathCreatedAfter;
+        const studyPathCreatedBefore = req.query.studyPathCreatedBefore ? new Date(req.query.studyPathCreatedBefore) : now;
+        const validStudyPathCreatedBefore = Number.isNaN(studyPathCreatedBefore.getTime()) ? now : studyPathCreatedBefore;
+        const endExclusive = new Date(Date.UTC(validStudyPathCreatedBefore.getUTCFullYear(), validStudyPathCreatedBefore.getUTCMonth(), validStudyPathCreatedBefore.getUTCDate() + 1));
         const scopedUserIds = sinceLaunch && launchDate
             ? await User.find({ createdAt: { $gte: launchDate } }).distinct('_id')
             : sinceLaunch ? [] : null;
@@ -1436,7 +1440,7 @@ export const getStudyEngagementStats = async (req, res) => {
         ] };
         const scopedPaidFilter = scopedUserIds ? { $and: [paidFilter, { _id: { $in: scopedUserIds } }] } : paidFilter;
         const [totalUsers, activePaths, completedPathActivity, cbtActivity, flashcardActivity,
-            usersWithPaths, paidCount, freeLimitEvents, cbtResultCount, cbtWithUserIdCount, studyPathCreationSummary] = await Promise.all([
+            usersWithPaths, paidCount, freeLimitEvents, cbtResultCount, cbtWithUserIdCount, studyPathCreationSummary, rawStudyPathFunnel] = await Promise.all([
             scopedUserIds ? scopedUserIds.length : User.countDocuments(),
             StudyPath.aggregate([
                 { $match: { userId: scopeMatch } },
@@ -1466,7 +1470,7 @@ export const getStudyEngagementStats = async (req, res) => {
             CBTResult.countDocuments(),
             CBTResult.countDocuments({ studentId: { $type: 'objectId' } }),
             StudyPath.aggregate([
-                { $match: { createdAt: { $gte: validStudyPathCreatedAfter } } },
+                { $match: { createdAt: { $gte: validStudyPathCreatedAfter, $lt: endExclusive } } },
                 { $group: {
                     _id: { $eq: ['$topicId', 'demo-research-methods-statistics-university'] },
                     paths: { $sum: 1 },
@@ -1474,8 +1478,24 @@ export const getStudyEngagementStats = async (req, res) => {
                     completedLesson1: { $sum: { $cond: [{ $eq: [{ $arrayElemAt: ['$nodes.status', 0] }, 'completed'] }, 1, 0] } }
                 } },
                 { $project: { paths: 1, users: { $size: '$users' }, completedLesson1: 1 } }
+            ]),
+            FunnelEvent.aggregate([
+                { $match: { createdAt: { $gte: validStudyPathCreatedAfter, $lt: endExclusive } } },
+                { $group: { _id: '$event', total: { $sum: 1 }, users: { $addToSet: '$userId' } } },
+                { $project: { total: 1, distinctUsers: { $size: '$users' } } }
             ])
         ]);
+
+        const funnelEventNames = ['first_path_popup_shown', 'sample_path_clicked', 'upload_started', 'upload_completed', 'upload_failed'];
+        const funnelEventStatsByName = new Map(rawStudyPathFunnel.map((row) => [row._id, row]));
+        const studyPathFunnel = funnelEventNames.map((event) => {
+            const row = funnelEventStatsByName.get(event);
+            return { event, total: row?.total ?? 0, distinctUsers: row?.distinctUsers ?? 0 };
+        });
+        const popupUsers = studyPathFunnel[0]?.distinctUsers ?? 0;
+        studyPathFunnel.forEach((row) => {
+            row.percentOfPopupUsers = popupUsers ? Math.round(row.distinctUsers / popupUsers * 1000) / 10 : 0;
+        });
 
         const activityByUser = new Map();
         const addActivity = (rows) => rows.forEach(({ _id, last }) => {
@@ -1509,7 +1529,8 @@ export const getStudyEngagementStats = async (req, res) => {
             funnel: { signedUp: totalUsers, createdStudyPath: usersWithPaths.length, tookCbt: cbtActivity.length, usedFreeLimit: freeLimitEvents.length, paid: paidCount },
             launchDate,
             cbtRecords: { total: cbtResultCount, withUserId: cbtWithUserIdCount, withoutUserId: cbtResultCount - cbtWithUserIdCount },
-            studyPathCreationSummary: { createdAfter: validStudyPathCreatedAfter, groups: studyPathCreationSummary }
+            studyPathCreationSummary: { createdAfter: validStudyPathCreatedAfter, createdBefore: validStudyPathCreatedBefore, groups: studyPathCreationSummary },
+            studyPathFunnel: { createdAfter: validStudyPathCreatedAfter, createdBefore: validStudyPathCreatedBefore, events: studyPathFunnel }
         });
     } catch (err) {
         console.error('[Admin] Study engagement stats error:', err.message);

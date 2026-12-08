@@ -27,6 +27,9 @@ import {
 import { protect } from '../middleware/authMiddleware.js';
 import { checkAIUsage } from '../middleware/usageMiddleware.js';
 import StudyPath from '../models/StudyPath.js';
+import { logFunnelEvent } from '../controllers/funnelEventController.js';
+import { validate } from '../middleware/validate.js';
+import { logFunnelEventSchema } from '../validators/funnelEventValidators.js';
 
 const router = express.Router();
 const upload = multer({
@@ -106,6 +109,7 @@ router.get('/count', optionalProtect, getStudyMapCount);
 router.get('/status', optionalProtect, getStudyMapCount);
 router.get('/all', optionalProtect, getUserStudyPaths);
 router.get('/user/all', optionalProtect, getUserStudyPaths);
+router.post('/funnel-event', protect, validate(logFunnelEventSchema), logFunnelEvent);
 router.post('/claim', protect, checkAIUsageForNewClaim, claimStudyPathController);
 
 // Challenge endpoints
